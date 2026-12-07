@@ -237,12 +237,27 @@ a:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid va
 .hero{padding:72px 0 48px;display:flex;flex-direction:column;gap:18px}
 h1{font-size:clamp(36px,5.2vw,56px);line-height:1.05;letter-spacing:-.035em;font-weight:620;text-wrap:balance}
 h1 .quiet{color:var(--muted)}
-.lede{font:20px/1.55 var(--serif);color:var(--ink-soft);max-width:66ch}
+.lede{font:20px/1.55 var(--serif);color:var(--ink-soft)}
 form{background:var(--surface);border:1px solid var(--rule);border-radius:5px;padding:22px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:16px}
 label{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-weight:600;font-size:15px;margin-bottom:6px}
 label small{font-weight:400;color:var(--muted);font-size:13px}
 textarea{width:100%;min-height:140px;resize:vertical;padding:12px;border:1px solid var(--rule-firm);border-radius:6px;background:var(--ground);color:var(--ink);font:12.5px/1.45 var(--mono);word-break:break-all}
 textarea#crt{min-height:84px}
+.drop{position:relative}
+.drop textarea{display:block}
+.drop .hint{position:absolute;inset:1px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px;pointer-events:none;color:var(--muted);font-size:14.5px;text-align:center}
+.drop .hint .file{pointer-events:auto}
+.file{display:inline-flex;align-items:center;gap:6px;margin:0;font:600 13.5px var(--sans);padding:7px 14px;border:1px solid var(--rule-firm);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer}
+.file:hover{border-color:var(--sealed);color:var(--sealed)}
+.file svg{width:15px;height:15px}
+.drop .corner{position:absolute;right:10px;bottom:10px;display:none;padding:5px 11px;font-size:12.5px}
+.drop textarea:not(:placeholder-shown)~.hint{display:none}
+.drop textarea:not(:placeholder-shown)~.corner{display:inline-flex}
+.drop.over textarea{border:1.5px dashed var(--sealed);background:var(--sealed-soft)}
+.drop.over .hint{color:var(--sealed);font-weight:600}
+.drop.over .hint .file{visibility:hidden}
+.drop .err{position:absolute;left:12px;bottom:10px;font-size:12.5px;color:var(--exposed)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .actions{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .actions small{color:var(--muted);font-size:13px}
 button{font:600 15px var(--sans);padding:10px 22px;border:0;border-radius:6px;background:var(--sealed);color:var(--surface);cursor:pointer}
@@ -279,8 +294,10 @@ footer .spacer{flex:1}
 CSS;
 $icon = 'data:image/svg+xml,' . rawurlencode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="13" fill="#0F5F4B"/><rect x="16" y="16" width="32" height="32" rx="7" fill="none" stroke="#AFD2C5" stroke-width="4"/><path d="M24 33l6 6 11-12" fill="none" stroke="#F2F8F5" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>');
 $cspHash = base64_encode(hash('sha256', $css, true));
+$upIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>';
+$drop = fn(string $id) => '<div class="hint"><span>Paste a string or drop a file</span><label class="file" for="' . $id . '-file">' . $upIcon . ' File&hellip;</label></div>'
+    . '<label class="file corner" for="' . $id . '-file">' . $upIcon . ' File&hellip;</label><input class="vh" type="file" id="' . $id . '-file" tabindex="-1">';
 header('Content-Type: text/html; charset=utf-8');
-header("Content-Security-Policy: default-src 'none'; style-src 'sha256-$cspHash'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('Cache-Control: no-store');
@@ -302,11 +319,11 @@ header('Cache-Control: no-store');
   <form method="post" action="/">
     <div>
       <label for="jwt">Attestation JWT <small>the bare JWT or the whole <code>{"attestation": "..."}</code> reply</small></label>
-      <textarea id="jwt" name="jwt" spellcheck="false" autocomplete="off" placeholder="eyJhbGciOiJFUzI1NiIs..." required><?= h($jwt) ?></textarea>
+      <div class="drop"><textarea id="jwt" name="jwt" spellcheck="false" autocomplete="off" placeholder=" " required><?= h($jwt) ?></textarea><?= $drop('jwt') ?></div>
     </div>
     <div>
-      <label for="crt">Device certificate <small>optional &middot; <code>crt</code> (base64 DER), PEM, or the whole <code>GET</code> reply</small></label>
-      <textarea id="crt" name="crt" spellcheck="false" autocomplete="off" placeholder="MIICJDCCAcqgAwIBAgI..."><?= h($crt) ?></textarea>
+      <label for="crt">Device certificate <small>optional &middot; <code>crt</code> (base64 DER), PEM, DER file, or the whole <code>GET</code> reply</small></label>
+      <div class="drop"><textarea id="crt" name="crt" spellcheck="false" autocomplete="off" placeholder=" "><?= h($crt) ?></textarea><?= $drop('crt') ?></div>
     </div>
     <div class="actions"><button type="submit">Validate</button><small>The certificate is checked against the Encedo PKI: chain, CRLs, and its key against the token.</small></div>
   </form>
@@ -349,4 +366,41 @@ header('Cache-Control: no-store');
     <a href="https://rkv.pl">RKV</a>
   </div>
 </footer>
+<script>
+// a file chosen or dropped on a field is read here and put into it as text (binary DER as base64); nothing is sent until Validate
+{
+  const MAX = 24 * 1024;
+  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const load = (file, ta, box) => {
+    box.querySelector('.err')?.remove();
+    if (file.size > MAX) { const e = document.createElement('span'); e.className = 'err'; e.textContent = file.name + ': over 24 KB, not loaded'; box.append(e); return; }
+    file.arrayBuffer().then(buf => {
+      const u8 = new Uint8Array(buf);
+      let txt = null;
+      try { txt = new TextDecoder('utf-8', { fatal: true }).decode(u8); if (/[\x00-\x08\x0e-\x1f]/.test(txt)) txt = null; } catch (e) { txt = null; }
+      ta.value = txt !== null ? txt.trim() : b64(u8);
+      ta.focus();
+    });
+  };
+  for (const box of document.querySelectorAll('.drop')) {
+    const ta = box.querySelector('textarea'), inp = box.querySelector('input[type=file]'), msg = box.querySelector('.hint span');
+    inp.addEventListener('change', () => { if (inp.files[0]) load(inp.files[0], ta, box); inp.value = ''; });
+    let depth = 0;
+    const off = () => { depth = 0; box.classList.remove('over'); msg.textContent = 'Paste a string or drop a file'; };
+    box.addEventListener('dragenter', e => { e.preventDefault(); depth++; box.classList.add('over'); msg.textContent = 'Drop to load the file'; });
+    box.addEventListener('dragover', e => e.preventDefault());
+    box.addEventListener('dragleave', () => { if (--depth <= 0) off(); });
+    box.addEventListener('drop', e => { e.preventDefault(); off(); const f = e.dataTransfer.files[0]; if (f) load(f, ta, box); });
+  }
+  // a file dropped next to the fields must not navigate away from what was pasted
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => e.preventDefault());
+}
+</script>
 </body></html>
+<?php
+// CSP: the CSS and the one script above, each allowed by its hash (the page is buffered, the headers go out at the end)
+preg_match('#<script>(.*?)</script>#s', ob_get_contents(), $m);
+$jsHash = base64_encode(hash('sha256', $m[1], true));
+header("Content-Security-Policy: default-src 'none'; style-src 'sha256-$cspHash'; script-src 'sha256-$jsHash'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+
