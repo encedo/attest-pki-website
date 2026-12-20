@@ -4,7 +4,10 @@
  *   GET  /                 form: paste a JWT (and optionally the device certificate), Validate
  *   POST /                 form result: status + JWT content table (+ device certificate)
  * Devices (Encedo Attestation CA branch):
- *   POST /v1/device/validate   {"jwt": "...", "crt": "..."?} -> {"status": "valid|valid_unverified|invalid", "expired": bool, "assurance": "hard|soft" (with valid, DEV-509), "scope": [...] (DEV-542), "host": {...} (DEV-544)}
+ *   POST /v1/device/validate   {"jwt": "...", "crt": "..."?, "challenge": "..."?} -> {"status": "valid|valid_unverified|invalid", "expired": bool, "assurance": "hard|soft" (with valid, DEV-509), "scope": [...] (DEV-542), "host": {...} (DEV-544)}
+ *                              with a challenge also: "pop": "signature|mac|export|none", "skid", "key" {kid, type, pubkey}, "bind"; "challenge": "unknown" if it is not open
+ *   POST /v1/device/challenge  {"aud", "kid"?, "pop": "sig|ecdh|kem|hpke"?, "type"?, "pubkey"?, "bind"?} -> {"challenge", "expires", "request": {...for the HEM}}
+ *                              (lib/challenge.php: attest builds the request and keeps the verifier secret, 300 s, used once)
  *   GET  /v1/device/skid/<hex> {"known": bool}  (SHA-1 or SHA-256 of 04||x||y of the device key)
  *   GET  /v1/device/pki        {"certificates": [...]}  root, Attestation CA, Custody CAs, for offline chain validation
  * Firmware releases (Encedo Signer CA branch):
@@ -13,12 +16,13 @@
  *   GET  /v1/firmware/pki      {"certificates": [...]}  root and Signer CA (the release key certificates are not served)
  *   GET  /v1/firmware/head     the ledger head attest has witnessed (IPNS, lib/ledger.php), when, and an alarm if a head did not extend it
  * Run: php -d extension=pdo_sqlite -S localhost:8080 public/index.php
- * Nothing is stored and no JWT is logged; failures never say why.
+ * Nothing is stored (only an open challenge, in memory, until it is used or 300 s pass) and no JWT is logged; failures never say why.
  */
 require __DIR__ . '/../lib/verify.php';
 require __DIR__ . '/../lib/store.php';
 require __DIR__ . '/../lib/pki.php';
 require __DIR__ . '/../lib/firmware.php';
+require __DIR__ . '/../lib/challenge.php';
 
 // Every answer carries Content-Length: the body is buffered and measured before anything
 // is sent (the PHP built-in server would otherwise answer chunked / close-delimited).
@@ -63,10 +67,23 @@ if ($path === '/v1/device/validate') {
     $b = read_body();
     if ($b === null) { send_json(413, ['error' => 'too large'], true); exit; }
     $in = json_decode($b, true);
-    if (!is_array($in) || !is_string($in['jwt'] ?? null) || (isset($in['crt']) && !is_string($in['crt']))) { send_json(400, ['error' => 'expected {"jwt": "...", "crt": "..." (optional)}'], true); exit; }
+    if (!is_array($in) || !is_string($in['jwt'] ?? null) || (isset($in['crt']) && !is_string($in['crt'])) || (isset($in['challenge']) && !is_string($in['challenge']))) {
+        send_json(400, ['error' => 'expected {"jwt": "...", "crt": "..." (optional), "challenge": "..." (optional)}'], true); exit;
+    }
+    $st = isset($in['challenge']) ? ch_take(strtolower($in['challenge'])) : null;   // used once: taken before the checks
     $r = attest_check($in['jwt']);
     $cert = ($r['ok'] && isset($in['crt'])) ? device_cert_check($in['crt'], $r['point']) : null;
-    send_json(200, attest_status($r, $cert), true);
+    send_json(200, isset($in['challenge']) ? ch_status($r, $cert, $st) : attest_status($r, $cert), true);
+    exit;
+}
+if ($path === '/v1/device/challenge') {   // challenge-response: attest builds the HEM request and keeps the verifier secret (lib/challenge.php)
+    if ($method !== 'POST') { send_json(405, ['error' => 'method'], true); exit; }
+    $b = read_body();
+    if ($b === null) { send_json(413, ['error' => 'too large'], true); exit; }
+    $in = json_decode($b, true);
+    if (!is_array($in) || array_is_list($in)) { send_json(400, ['error' => 'expected a JSON object'], true); exit; }
+    [$code, $out] = ch_create($in);
+    send_json($code, $out, true);
     exit;
 }
 if (preg_match('#^/v1/device/skid/([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$#', $path, $m)) {
@@ -348,7 +365,8 @@ header('Cache-Control: no-store');
     <p class="eyebrow">Integration</p>
     <h2>The same checks over HTTP.</h2>
     <dl class="api">
-      <dt>POST /v1/device/validate</dt><dd><code>{"jwt": "...", "crt": "..."}</code> (crt optional) &rarr; <code>{"status": "valid" | "valid_unverified" | "invalid", "expired": bool, "assurance": "hard" | "soft", "scope": [...], "host": {...}}</code> (assurance with valid: hard = HEM PPA, soft = HEM EPA; scope: the blocks a HEM FW 1.4 token disclosed, when it was asked with scope; host: the module's hostname, bridge and TLS certificate, when scope has host)</dd>
+      <dt>POST /v1/device/validate</dt><dd><code>{"jwt": "...", "crt": "...", "challenge": "..."}</code> (crt, challenge optional) &rarr; <code>{"status": "valid" | "valid_unverified" | "invalid", "expired": bool, "assurance": "hard" | "soft", "scope": [...], "host": {...}}</code> (assurance with valid: hard = HEM PPA, soft = HEM EPA; scope: the blocks a HEM FW 1.4 token disclosed, when it was asked with scope; host: the module's hostname, bridge and TLS certificate, when scope has host)</dd>
+      <dt>POST /v1/device/challenge</dt><dd><code>{"aud": "...", "kid": "...", "pop": "sig" | "ecdh" | "kem" | "hpke", "type": "...", "pubkey": "...", "bind": "..."}</code> (all but aud optional; type for ecdh / kem / hpke, pubkey for kem / hpke) &rarr; <code>{"challenge": "...", "expires": unix, "request": {...}}</code>. attest builds the request for the HEM (nonce, aud, kid, pop_args) and keeps the verifier secret, so validate with <code>"challenge"</code> also checks nonce, aud, kid and a PoP the token alone cannot prove: the MAC of an ECDH or ML-KEM key and the export of an HPKE key. A challenge lives 300 s and is used once; a token past its exp (a device clock not set) is still valid, as the nonce is fresh. With a challenge the answer adds <code>pop</code>, <code>skid</code>, <code>key</code> and <code>bind</code>.</dd>
       <dt>GET /v1/device/skid/&lt;hex&gt;</dt><dd>Is a device key (SHA-1 or SHA-256 of <code>04&#8214;x&#8214;y</code>) known to Encedo: <code>{"known": bool}</code></dd>
       <dt>GET /v1/device/pki</dt><dd>The Encedo CA certificates of the device branch for offline validation; CRLs and fingerprints at <a href="https://pki.encedo.com/">pki.encedo.com</a></dd>
       <dt>POST /v1/firmware/verify</dt><dd><code>{"cid": "Qm..."}</code> &rarr; <code>{"status": "valid" | "invalid" | "unavailable"}</code>; with valid also the image name, variant, ledger block and who approved and signed it. The image and its ledger block are read from IPFS and their CIDs recomputed; the publisher signature, the publisher and the two approvers must hold certificates of the Encedo Signer CA.</dd>

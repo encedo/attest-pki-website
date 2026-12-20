@@ -5,7 +5,7 @@
  *  - JWT ES256 (raw r||s), header alg, typ, kid = hex SHA-1(04||x||y) (SHA-256 accepted for FW 1.4, DEV-471), jwk P-256
  *  - body: iss, aud, iat, exp, nonce, jti, device, key (with kid), pop (with pop_args)
  *  - pop.signature over "encedo-attest-pop:v1:sig" | aud | pubkey | nonce (uint16 BE length-prefixed fields) - checkable from the JWT alone
- *  - pop.mac (ECDH / KEM) needs the verifier's ephemeral secret - not checked here
+ *  - pop.mac (ECDH / KEM) and pop.export (HPKE) need the verifier's ephemeral secret - checked only in the challenge mode (challenge.php)
  * Needs: PHP 8 with openssl + sodium; openssl CLI >= 3.5 only for Ed448 / ML-DSA PoP.
  */
 
@@ -189,6 +189,10 @@ function attest_check(string $jwt, ?int $now = null): array {
             $m = b64_dec($pop['mac']);
             if ($m === null || strlen($m) !== 32) return $bad('pop.mac');
             $r['pop'] = ['mac', 'not checked'];
+        } elseif (isset($pop['export'])) {   // HPKE PoP (FW DEV-503): needs the verifier's HPKE context - checked only with a challenge (lib/challenge.php)
+            $x = b64_dec($pop['export']);
+            if ($x === null || strlen($x) !== 32) return $bad('pop.export');
+            $r['pop'] = ['export', 'not checked'];
         } else return $bad('pop');
     }
 

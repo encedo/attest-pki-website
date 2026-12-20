@@ -8,6 +8,7 @@
 require __DIR__ . '/../lib/verify.php';
 require __DIR__ . '/../lib/store.php';
 require __DIR__ . '/../lib/pki.php';
+require __DIR__ . '/../lib/challenge.php';
 
 $tmp = sys_get_temp_dir() . '/attest_test_' . getmypid();
 @mkdir("$tmp/issued", 0777, true);
@@ -173,6 +174,108 @@ expect('host: real PPA token (DEV-544 build)', $real, 'valid_unverified');
 $s = attest_status(attest_check($real));
 $ok = ($s['scope'] ?? null) === ['assurance', 'host'] && ($s['host']['bridge'] ?? null) === 'krzysztof.go.ence.do' && ($s['host']['tls']['spki_sha256'] ?? null) === 'uDjX2lJcgI6N7h1lm59TQhMXe/4WtFp1i5ZK4UhpJO0=';
 printf("%-52s %-17s %s\n", 'host: real token, scope + host echoed', $s['status'], $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
+
+// ---- challenge-response mode (lib/challenge.php): attest builds the HEM request and keeps the verifier secret
+putenv("ATTEST_CHALLENGES=$tmp/challenges.sqlite");
+// the device side of each PoP, as the firmware does it (hem_pop_*): [key claim, pop] for the request of a challenge
+function dev_pop(string $pop, string $type, array $dk, array $req): array {
+    $aud = $req['aud']; $nonce = base64_decode($req['nonce']); $a = $req['pop_args'];
+    $kc = ['kid' => $req['kid'], 'type' => $type, 'modes' => [$pop === 'hpke' ? 'HPKE' : ($pop === 'kem' ? 'MLKEM' : 'ECDH')], 'pubkey' => ['primary' => base64_encode($dk['pub'])], 'properties' => ['privatekey' => true, 'derived' => false]];
+    switch ($pop) {
+        case 'ecdh':
+            $eph = base64_decode($a['verifier_eph_pub']);
+            $ss = $type === 'SECP256R1'   // P-256 through ext openssl directly, the others through the HPKE DH primitive
+                ? openssl_pkey_derive(openssl_pkey_get_public(spki_pem($type, $eph)), $dk['key'], 32)
+                : hpke_dh(CH_ECDH[$type], $dk['sk'], ch_peer($type, $eph));
+            return [$kc, ['mac' => base64_encode(ch_mac(PFX_ECDH, $ss, $aud, $nonce, $dk['pub'], $eph))]];
+        case 'kem':
+            $ct = base64_decode($a['ciphertext']);
+            $ss = hpke_mlkem_decap(hpke_kem(CH_KEM[$type]), $dk['sk'], $ct);
+            return [$kc, ['mac' => base64_encode(ch_mac(PFX_KEM, $ss, $aud, $nonce, $dk['pub'], hash('sha256', $ct, true)))]];
+        case 'hpke':
+            [$kem, $kdf] = CH_HPKE[$type]; $pk = $dk['hpk'];
+            $x = hpke_export_r($kem, $kdf, $dk['sk'], base64_decode($a['enc']), cn(PFX_HPKE) . cn($aud) . cn($pk) . cn($nonce), 'pop', 32);
+            return [$kc, ['export' => base64_encode($x)]];
+    }
+    throw new Exception($pop);
+}
+// a device key of $type for $pop: sk (raw / seed), pub (key.pubkey.primary form), hpk (HPKE serialized), key (ext openssl, P-256 ECDH)
+function dev_key(string $pop, string $type): array {
+    if ($pop === 'ecdh' && $type === 'SECP256R1') { $k = ec_key('prime256v1'); return ['key' => $k, 'pub' => compressed($k, 32)]; }
+    if ($pop === 'ecdh') { [$sk, $pub] = ch_ecdh_keypair($type); return ['sk' => $sk, 'pub' => $pub]; }
+    $kem = $pop === 'kem' ? CH_KEM[$type] : CH_HPKE[$type][0];
+    $kp = hpke_keygen($kem);
+    return ['sk' => $kp['sk'], 'hpk' => $kp['pk'], 'pub' => isset(NIST[$type]) ? ch_compress($kp['pk']) : $kp['pk']];
+}
+function ch_new(array $in): array { [$code, $out] = ch_create($in); if ($code !== 200) throw new Exception("challenge $code " . json_encode($out)); return $out; }
+// the status of validate with a challenge (as public/index.php), the answer and whether it is what we want
+function ch_expect(string $name, string $jwt, string $id, string $want, array $more = []): array {
+    global $fail;
+    $r = attest_check($jwt); $s = ch_status($r, null, ch_take($id));
+    $ok = $s['status'] === $want; foreach ($more as $k => $v) $ok = $ok && (($s[$k] ?? null) === $v);
+    printf("%-52s %-17s %s\n", $name, $s['status'], $ok ? 'OK' : 'FAIL'); if (!$ok) { $fail++; echo '   ', json_encode($s), "\n"; }
+    return $s;
+}
+$withReq = fn(array $req, array $o = []) => token($known, ['body' => ['aud' => $req['aud'], 'nonce' => $req['nonce']] + ($o['body'] ?? [])] + array_diff_key($o, ['body' => 0]));
+
+// requests refused
+foreach ([['aud' => ''], ['aud' => 'a', 'pop' => 'sig'], ['aud' => 'a', 'kid' => 'xyz'], ['aud' => 'a', 'kid' => str_repeat('a', 32), 'pop' => 'ecdh'],
+          ['aud' => 'a', 'kid' => str_repeat('a', 32), 'pop' => 'kem', 'type' => 'MLKEM768'], ['aud' => 'a', 'kid' => str_repeat('a', 32), 'pop' => 'hpke', 'type' => 'ED25519', 'pubkey' => 'AAAA'],
+          ['aud' => 'a', 'kid' => str_repeat('a', 32), 'pop' => 'kem', 'type' => 'MLKEM768', 'pubkey' => base64_encode(random_bytes(1184))],
+          ['aud' => 'a', 'kid' => str_repeat('a', 32), 'pop' => 'hpke', 'type' => 'SECP256R1', 'pubkey' => base64_encode("\x02" . str_repeat("\xff", 32))],
+          ['aud' => 'a', 'bind' => base64_encode(random_bytes(65))], ['aud' => 'a', 'pop' => 'x', 'kid' => str_repeat('a', 32)]] as $i => $in) {
+    [$code] = ch_create($in); $ok = $code === 400;
+    printf("%-52s %-17s %s\n", "challenge request refused #$i", (string)$code, $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
+}
+// no PoP: nonce / aud / single use / expiry
+$c = ch_new(['aud' => 'gw.test']);
+ch_expect('challenge, no pop', $withReq($c['request']), $c['challenge'], 'valid', ['pop' => 'none', 'skid' => sha1(point($known))]);
+ch_expect('challenge used twice', $withReq($c['request']), $c['challenge'], 'invalid', ['challenge' => 'unknown']);
+$c = ch_new(['aud' => 'gw.test']);
+ch_expect('challenge, token of another nonce', token($known, ['body' => ['aud' => 'gw.test']]), $c['challenge'], 'invalid');
+$c = ch_new(['aud' => 'gw.test']);
+ch_expect('challenge, token of another aud', $withReq(['aud' => 'other'] + $c['request']), $c['challenge'], 'invalid');
+$c = ch_new(['aud' => 'gw.test']); $r = attest_check($withReq($c['request'])); $st = ch_take($c['challenge'], time() + CH_TTL + 1);
+$ok = ch_status($r, null, $st) === ['status' => 'invalid', 'challenge' => 'unknown'];
+printf("%-52s %-17s %s\n", 'challenge expired', 'invalid', $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
+$c = ch_new(['aud' => 'gw.test']);
+ch_expect('challenge, token past exp (device clock)', $withReq($c['request'], ['shift' => -3600]), $c['challenge'], 'valid', ['expired' => true]);
+ch_expect('challenge id unknown', $withReq($c['request']), str_repeat('0', 32), 'invalid', ['challenge' => 'unknown']);
+$c = ch_new(['aud' => 'gw.test', 'bind' => base64_encode('wg-public-key-32-bytes-long.....')]);
+ch_expect('challenge with bind (echoed)', $withReq($c['request']), $c['challenge'], 'valid', ['bind' => base64_encode('wg-public-key-32-bytes-long.....')]);
+// kid
+$kid = bin2hex(random_bytes(16));
+$c = ch_new(['aud' => 'gw.test', 'kid' => $kid]);
+ch_expect('challenge kid, token without key', $withReq($c['request']), $c['challenge'], 'invalid');
+// signature PoP
+$kp = sodium_crypto_sign_keypair(); $epub = sodium_crypto_sign_publickey($kp);
+$sigpop = fn($req) => [['kid' => $req['kid']] + key_claim('ED25519', $epub, ['ExDSA']), ['signature' => base64_encode(sodium_crypto_sign_detached(canon($req['aud'], base64_decode($req['nonce']), $epub), sodium_crypto_sign_secretkey($kp)))]];
+$c = ch_new(['aud' => 'gw.test', 'kid' => $kid, 'pop' => 'sig']); [$kc, $pp] = $sigpop($c['request']);
+ch_expect('challenge pop sig ED25519', $withReq($c['request'], ['body' => ['key' => $kc, 'pop' => $pp]]), $c['challenge'], 'valid', ['pop' => 'signature']);
+$c = ch_new(['aud' => 'gw.test', 'kid' => $kid, 'pop' => 'sig']); [$kc] = $sigpop($c['request']);
+ch_expect('challenge pop sig, token without pop', $withReq($c['request'], ['body' => ['key' => $kc]]), $c['challenge'], 'invalid');
+// ECDH-MAC, KEM-MAC, HPKE export: every key type
+$cases = [];
+foreach (array_keys(CH_ECDH) as $t) $cases[] = ['ecdh', $t];
+foreach (array_keys(CH_KEM) as $t) $cases[] = ['kem', $t];
+foreach (array_keys(CH_HPKE) as $t) $cases[] = ['hpke', $t];
+foreach ($cases as [$pop, $type]) {
+    $dk = dev_key($pop, $type);
+    $in = ['aud' => 'gw.test', 'kid' => $kid, 'pop' => $pop, 'type' => $type] + ($pop === 'ecdh' ? [] : ['pubkey' => base64_encode($dk['pub'])]);
+    $c = ch_new($in); [$kc, $pp] = dev_pop($pop, $type, $dk, $c['request']);
+    ch_expect("challenge pop $pop $type", $withReq($c['request'], ['body' => ['key' => $kc, 'pop' => $pp]]), $c['challenge'], 'valid', ['pop' => $pop === 'hpke' ? 'export' : 'mac', 'key' => $kc ? array_intersect_key($kc, ['kid' => 0, 'type' => 0, 'pubkey' => 0]) : null]);
+    $c = ch_new($in); [$kc, $pp] = dev_pop($pop, $type, $dk, $c['request']); $f = $pop === 'hpke' ? 'export' : 'mac';
+    $v = base64_decode($pp[$f]); $v[0] = chr(ord($v[0]) ^ 1); $pp[$f] = base64_encode($v);
+    ch_expect("challenge pop $pop $type, $f changed", $withReq($c['request'], ['body' => ['key' => $kc, 'pop' => $pp]]), $c['challenge'], 'invalid');
+}
+// KEM / HPKE: the token key must be the key of the challenge
+$dk = dev_key('hpke', 'MLKEM768'); $dk2 = dev_key('hpke', 'MLKEM768');
+$c = ch_new(['aud' => 'gw.test', 'kid' => $kid, 'pop' => 'hpke', 'type' => 'MLKEM768', 'pubkey' => base64_encode($dk['pub'])]);
+[$kc, $pp] = dev_pop('hpke', 'MLKEM768', $dk, $c['request']); $kc['pubkey']['primary'] = base64_encode($dk2['pub']);
+ch_expect('challenge pop hpke, token of another key', $withReq($c['request'], ['body' => ['key' => $kc, 'pop' => $pp]]), $c['challenge'], 'invalid');
+// one-way mode: pop.export is accepted unchecked (was invalid), as pop.mac
+expect('no challenge: pop.export accepted, not checked', token($known, ['pop' => fn($aud, $nonce) => [key_claim('MLKEM768', random_bytes(1184), ['HPKE', 'MLKEM']), ['export' => base64_encode(random_bytes(32))]]]), 'valid', false, 'not checked');
+expect('no challenge: pop.export 16 B', token($known, ['pop' => fn($aud, $nonce) => [key_claim('MLKEM768', random_bytes(1184), ['HPKE', 'MLKEM']), ['export' => base64_encode(random_bytes(16))]]]), 'invalid');
 
 // ---- device certificate against the Encedo PKI (needs tools/sync_pki.php; the real certificate as argument 2)
 if (pki_ready()) {
