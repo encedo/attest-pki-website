@@ -83,6 +83,33 @@ function verify_sig(string $type, string $pubRaw, string $msg, string $sig): boo
 
 // ------------------------------------------------------------------ the check
 // Returns: ok (the JWT itself is valid), expired, skid1 / skid256 (hex of 04||x||y of jwk), point (04||x||y), hdr, body, pop [method, result], why (internal only, never sent)
+const SCOPE_ITEMS = ['key', 'assurance', 'device', 'auth', 'metadata'];   // DEV-542 (FW 1.4.0)
+
+// DEV-542: the blocks of the body against its "scope" claim (the items the HEM granted); '' if they agree, else why not.
+// No scope claim: a full token (FW 1.3, or 1.4 asked without scope) - device block with hwv / fwv, as before.
+// With scope: "device" = the full device block; "assurance" = device {"assurance": "hard"|"soft"} and nothing else (never both);
+// neither = no device block. A block, or key.label / key.descr ("metadata"), present but not granted makes the token invalid.
+// "key" may be granted without a key block (a generic or unknown kid); "auth" is listed only when the block was given.
+function scope_check(array $body): string {
+    $dev = $body['device'] ?? null; $key = $body['key'] ?? null;
+    $full = is_array($dev) && is_string($dev['hwv'] ?? null) && is_string($dev['fwv'] ?? null);
+    if (!array_key_exists('scope', $body)) return $full ? '' : 'device';
+    $s = $body['scope'];
+    if (!is_array($s) || !array_is_list($s) || count($s) < 1 || count($s) > 8) return 'scope';
+    foreach ($s as $i) if (!is_string($i) || !in_array($i, SCOPE_ITEMS, true)) return 'scope: unknown item';
+    if (count(array_unique($s)) !== count($s)) return 'scope: repeated item';
+    $has = fn(string $i) => in_array($i, $s, true);
+    if ($has('assurance') && $has('device')) return 'scope: assurance with device';
+    if ($has('device')) { if (!$full) return 'device'; }
+    elseif ($has('assurance')) { if (!is_array($dev) || array_keys($dev) !== ['assurance'] || !in_array($dev['assurance'], ['hard', 'soft'], true)) return 'device: assurance only'; }
+    elseif (array_key_exists('device', $body)) return 'device not in scope';
+    if ($has('auth') !== array_key_exists('auth', $body)) return $has('auth') ? 'auth in scope, no auth block' : 'auth not in scope';
+    if ($has('auth') && !is_array($body['auth'])) return 'auth';
+    if (array_key_exists('key', $body) && !$has('key')) return 'key not in scope';
+    if (is_array($key) && (array_key_exists('label', $key) || array_key_exists('descr', $key)) && !$has('metadata')) return 'key metadata not in scope';
+    return '';
+}
+
 function attest_check(string $jwt, ?int $now = null): array {
     $now ??= time();
     $r = ['ok' => false, 'expired' => false, 'skid1' => null, 'skid256' => null, 'point' => null, 'hdr' => null, 'body' => null, 'pop' => ['none', ''], 'why' => ''];
@@ -119,8 +146,7 @@ function attest_check(string $jwt, ?int $now = null): array {
     $iat = $body['iat'] ?? null; $exp = $body['exp'] ?? null;
     if (!is_int($iat) || !is_int($exp) || $exp <= $iat) return $bad('iat / exp');
     if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', (string)($body['jti'] ?? ''))) return $bad('jti');
-    $dev = $body['device'] ?? null;
-    if (!is_array($dev) || !is_string($dev['hwv'] ?? null) || !is_string($dev['fwv'] ?? null)) return $bad('device');
+    if (($e = scope_check($body)) !== '') return $bad($e);   // DEV-542: the blocks against the scope claim (was: device with hwv / fwv always)
 
     // key claim and PoP
     $key = $body['key'] ?? null; $pop = $body['pop'] ?? null;

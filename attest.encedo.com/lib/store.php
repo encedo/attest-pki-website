@@ -54,16 +54,21 @@ function board_find(string $skid1): ?string {
 // $cert: result of device_cert_check() when the device certificate was sent - it decides alone (valid / invalid), unless the PKI is not synced
 // DEV-509: "assurance" with valid - "hard" (PPA, secure element per chip) / "soft" (EPA) from the certificate path or the index, never
 // from the token claim
+// DEV-542: a device.assurance claim must equal the assurance of the certificate path / index; the granted "scope" goes into the answer
 function attest_status(array $r, ?array $cert = null): array {
     if (!$r['ok']) return ['status' => 'invalid'];
     if ($cert !== null && $cert['state'] !== 'unavailable') {
-        return $cert['state'] === 'ok' ? ['status' => 'valid', 'expired' => $r['expired'], 'assurance' => $cert['assurance']] : ['status' => 'invalid'];
+        if ($cert['state'] !== 'ok') return ['status' => 'invalid'];
+        $out = ['status' => 'valid', 'expired' => $r['expired'], 'assurance' => $cert['assurance']];
+    } else {
+        $row = index_row($r['skid1']) ?? index_row($r['skid256']);
+        if ($row !== null && $row['revoked']) return ['status' => 'invalid'];
+        $out = ['status' => $row === null ? 'valid_unverified' : 'valid', 'expired' => $r['expired']];
+        if ($row !== null && isset(PKI_ASSURANCE[$row['model']])) $out['assurance'] = PKI_ASSURANCE[$row['model']];   // none for a certificate of no Encedo issuing CA
     }
-    $row = index_row($r['skid1']) ?? index_row($r['skid256']);
-    if ($row !== null && $row['revoked']) return ['status' => 'invalid'];
-    if ($row === null) return ['status' => 'valid_unverified', 'expired' => $r['expired']];
-    $out = ['status' => 'valid', 'expired' => $r['expired']];
-    if (isset(PKI_ASSURANCE[$row['model']])) $out['assurance'] = PKI_ASSURANCE[$row['model']];   // none for a certificate of no Encedo issuing CA
+    $claim = $r['body']['device']['assurance'] ?? null;
+    if (is_string($claim) && isset($out['assurance']) && $claim !== $out['assurance']) return ['status' => 'invalid'];
+    if (isset($r['body']['scope'])) $out['scope'] = $r['body']['scope'];
     return $out;
 }
 

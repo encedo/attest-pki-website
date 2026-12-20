@@ -45,6 +45,7 @@ function token($dev, array $o = []): string {
              'jti' => '67f3d46c-6912-4692-9979-621d2998b8d8', 'device' => ['hwv' => 'PPA rev 2.2', 'fwv' => 'Encedo nGINE FW v1.3.0', 'blv' => 'Encedo Secure Bootloader v2.0.2', 'cc_mode' => 0, 'policy' => []]];
     if (isset($o['pop'])) [$body['key'], $body['pop']] = ($o['pop'])($aud, $nonce);
     if (isset($o['body'])) $body = array_merge($body, $o['body']);
+    foreach ($o['drop'] ?? [] as $k) unset($body[$k]);   // DEV-542: reduced tokens
     $si = b64url_enc(json_encode($hdr, JSON_UNESCAPED_SLASHES)) . '.' . b64url_enc(json_encode($body, JSON_UNESCAPED_SLASHES));
     openssl_sign($si, $der, $dev, OPENSSL_ALGO_SHA256);
     return $si . '.' . b64url_enc(der2rs($der, 32));
@@ -102,6 +103,41 @@ foreach (['ED448' => 'ED448', 'MLDSA44' => 'ML-DSA-44'] as $type => $alg) {
 }
 expect('PoP MAC (ECDH / KEM): not checked online', token($known, ['pop' => fn($aud, $nonce) => [key_claim('CURVE25519', random_bytes(32), ['ECDH']), ['mac' => base64_encode(random_bytes(32))]]]), 'valid', false, 'not checked');
 expect('pop without key', token($known, ['body' => ['pop' => ['signature' => 'AAAA']]]), 'invalid');
+
+// ---- DEV-542 (FW 1.4.0): reduced tokens, the blocks against the scope claim
+$A = ['device' => ['assurance' => 'hard']];
+$mac = fn($aud, $nonce) => [key_claim('CURVE25519', random_bytes(32), ['ECDH']), ['mac' => base64_encode(random_bytes(32))]];
+$auth = ['auth' => ['type' => 'user', 'scope' => 'system:config']];
+expect('scope key,assurance + kid + PoP MAC (the FW example)', token($known, ['pop' => $mac, 'body' => $A + ['scope' => ['key', 'assurance']]]), 'valid', false, 'not checked');
+expect('scope assurance', token($known, ['body' => ['scope' => ['assurance'], 'device' => ['assurance' => 'soft']]]), 'valid');
+expect('scope auth, no device block', token($known, ['drop' => ['device'], 'body' => ['scope' => ['auth']] + $auth]), 'valid');
+expect('scope device (full block)', token($known, ['body' => ['scope' => ['device']]]), 'valid');
+expect('scope device,auth', token($known, ['body' => ['scope' => ['device', 'auth']] + $auth]), 'valid');
+expect('scope key, no key block (generic kid)', token($known, ['drop' => ['device'], 'body' => ['scope' => ['key']]]), 'valid');
+expect('scope key,assurance,metadata + key.label', token($known, ['body' => $A + ['scope' => ['key', 'assurance', 'metadata'], 'key' => key_claim('ED25519', random_bytes(32), ['ExDSA']) + ['label' => 'k1']]]), 'valid');
+expect('scope key,assurance,metadata, key without label/descr', token($known, ['body' => $A + ['scope' => ['key', 'assurance', 'metadata'], 'key' => key_claim('ED25519', random_bytes(32), ['ExDSA'])]]), 'valid');
+expect('scope auth, device block present', token($known, ['body' => ['scope' => ['auth']] + $auth]), 'invalid');
+expect('scope assurance, full device block', token($known, ['body' => ['scope' => ['assurance']]]), 'invalid');
+expect('scope assurance, device with more than assurance', token($known, ['body' => ['scope' => ['assurance'], 'device' => ['assurance' => 'hard', 'hwv' => 'PPA']]]), 'invalid');
+expect('scope assurance, assurance "medium"', token($known, ['body' => ['scope' => ['assurance'], 'device' => ['assurance' => 'medium']]]), 'invalid');
+expect('scope assurance + device', token($known, ['body' => ['scope' => ['assurance', 'device']]]), 'invalid');
+expect('scope device, device = assurance only', token($known, ['body' => $A + ['scope' => ['device']]]), 'invalid');
+expect('scope auth, no auth block', token($known, ['drop' => ['device'], 'body' => ['scope' => ['auth']]]), 'invalid');
+expect('scope assurance, auth block not granted', token($known, ['body' => $A + ['scope' => ['assurance']] + $auth]), 'invalid');
+expect('scope assurance, key block not granted', token($known, ['pop' => $mac, 'body' => $A + ['scope' => ['assurance']]]), 'invalid');
+expect('scope key,assurance + key.label, metadata not granted', token($known, ['body' => $A + ['scope' => ['key', 'assurance'], 'key' => key_claim('ED25519', random_bytes(32), ['ExDSA']) + ['label' => 'k1']]]), 'invalid');
+expect('scope empty', token($known, ['body' => ['scope' => []]]), 'invalid');
+expect('scope unknown item', token($known, ['body' => ['scope' => ['device', 'secrets']]]), 'invalid');
+expect('scope repeated item', token($known, ['body' => ['scope' => ['device', 'device']]]), 'invalid');
+expect('scope not a list', token($known, ['body' => ['scope' => 'device']]), 'invalid');
+expect('no scope, no device block (as before)', token($known, ['drop' => ['device']]), 'invalid');
+// device.assurance against the assurance of the certificate path (a passed certificate check, as device_cert_check() returns it)
+foreach ([['hard', 'hard', 'valid'], ['hard', 'soft', 'invalid'], ['soft', 'hard', 'invalid']] as [$claim, $path, $want]) {
+    $r = attest_check(token($unknown, ['body' => ['scope' => ['assurance'], 'device' => ['assurance' => $claim]]]));
+    $s = attest_status($r, ['state' => 'ok', 'assurance' => $path]);
+    $ok = $s['status'] === $want && ($want !== 'valid' || ($s['scope'] ?? null) === ['assurance']);
+    printf("%-52s %-17s %s\n", "claim assurance $claim, certificate path $path", $s['status'], $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
+}
 
 // ---- device certificate against the Encedo PKI (needs tools/sync_pki.php; the real certificate as argument 2)
 if (pki_ready()) {

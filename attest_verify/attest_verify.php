@@ -13,6 +13,7 @@
  *  - pop_args: {} = signature, {verifier_eph_pub} = ECDH-MAC, {ciphertext} = KEM-MAC; the curve / level comes from the key
  *    (verifier_eph_pub_alg / ciphertext_alg removed). PoP needs a private key: public-key-only imports and symmetric keys -> 400
  *  - device block: hwv, fwv, blv, cc_mode, policy, fw_cid / bl_cid (release builds only); fws / bls removed
+ *  - FW 1.4.0 (DEV-542): request "scope" -> token claim "scope" (granted items); "assurance" = device {"assurance"} only, see scope_check()
  *  - symmetric keys (SHA2-*, SHA3-*, AES*): key block without pubkey, modes HMAC / AES
  *
  * Needs: PHP 8 with 'hash' and 'json' only; all public-key operations are done by the openssl CLI (>= 3.5 for ML-DSA/ML-KEM).
@@ -67,6 +68,33 @@ function der_oid(string $oid): string {
     for ($i = 2; $i < count($p); $i++) { $v = $p[$i]; $t = chr($v & 0x7f); $v >>= 7; while ($v > 0) { $t = chr(0x80 | ($v & 0x7f)) . $t; $v >>= 7; } $b .= $t; }
     return der(0x06, $b);
 }
+const SCOPE_ITEMS = ['key', 'assurance', 'device', 'auth', 'metadata'];   // DEV-542 (FW 1.4.0)
+
+// DEV-542 (same rule as attest.encedo.com/lib/verify.php): the blocks of the body against its "scope" claim (the items the HEM granted); '' if they agree, else why not.
+// No scope claim: a full token (FW 1.3, or 1.4 asked without scope) - device block with hwv / fwv, as before.
+// With scope: "device" = the full device block; "assurance" = device {"assurance": "hard"|"soft"} and nothing else (never both);
+// neither = no device block. A block, or key.label / key.descr ("metadata"), present but not granted makes the token invalid.
+// "key" may be granted without a key block (a generic or unknown kid); "auth" is listed only when the block was given.
+function scope_check(array $body): string {
+    $dev = $body['device'] ?? null; $key = $body['key'] ?? null;
+    $full = is_array($dev) && is_string($dev['hwv'] ?? null) && is_string($dev['fwv'] ?? null);
+    if (!array_key_exists('scope', $body)) return $full ? '' : 'device';
+    $s = $body['scope'];
+    if (!is_array($s) || !array_is_list($s) || count($s) < 1 || count($s) > 8) return 'scope';
+    foreach ($s as $i) if (!is_string($i) || !in_array($i, SCOPE_ITEMS, true)) return 'scope: unknown item';
+    if (count(array_unique($s)) !== count($s)) return 'scope: repeated item';
+    $has = fn(string $i) => in_array($i, $s, true);
+    if ($has('assurance') && $has('device')) return 'scope: assurance with device';
+    if ($has('device')) { if (!$full) return 'device'; }
+    elseif ($has('assurance')) { if (!is_array($dev) || array_keys($dev) !== ['assurance'] || !in_array($dev['assurance'], ['hard', 'soft'], true)) return 'device: assurance only'; }
+    elseif (array_key_exists('device', $body)) return 'device not in scope';
+    if ($has('auth') !== array_key_exists('auth', $body)) return $has('auth') ? 'auth in scope, no auth block' : 'auth not in scope';
+    if ($has('auth') && !is_array($body['auth'])) return 'auth';
+    if (array_key_exists('key', $body) && !$has('key')) return 'key not in scope';
+    if (is_array($key) && (array_key_exists('label', $key) || array_key_exists('descr', $key)) && !$has('metadata')) return 'key metadata not in scope';
+    return '';
+}
+
 function pem(string $der, string $label): string { return "-----BEGIN $label-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END $label-----\n"; }
 function spki(string $type, string $raw): string {
     if (isset(NIST[$type])) $alg = der_oid('1.2.840.10045.2.1') . der_oid(NIST[$type]['oid']);
@@ -197,9 +225,15 @@ function verify_token(string $jwt, array $st, int $leeway = 300, int $quiet = 0)
     $chk('token not expired (device clock vs local, leeway ' . $leeway . 's)', $now <= $exp + $leeway && $iat <= $now + $leeway);
     $chk('jti is UUID v4', (bool)preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $body['jti'] ?? ''), $body['jti'] ?? '');
     $dev = $body['device'] ?? [];
-    $chk('device block', isset($dev['hwv'], $dev['fwv']), ($dev['hwv'] ?? '?') . ' / ' . ($dev['fwv'] ?? '?') . ' / ' . ($dev['blv'] ?? '?')
-        . (isset($dev['fw_cid']) ? ' / fw_cid ' . $dev['fw_cid'] : ' / no fw_cid (R&D build)'));
-    $chk('device block without fws / bls (removed in FW 1.3.x)', !isset($dev['fws']) && !isset($dev['bls']));
+    if (array_key_exists('scope', $body)) {   // DEV-542 (FW 1.4.0): a reduced token, the blocks must match the granted items
+        $e = scope_check($body);
+        $chk('blocks match the scope claim', $e === '', $e !== '' ? $e : 'scope ' . json_encode($body['scope']) . (isset($dev['assurance']) ? ', assurance ' . $dev['assurance'] : ''));
+    }
+    if (!array_key_exists('scope', $body) || (is_array($body['scope']) && in_array('device', $body['scope'], true))) {
+        $chk('device block', isset($dev['hwv'], $dev['fwv']), ($dev['hwv'] ?? '?') . ' / ' . ($dev['fwv'] ?? '?') . ' / ' . ($dev['blv'] ?? '?')
+            . (isset($dev['fw_cid']) ? ' / fw_cid ' . $dev['fw_cid'] : ' / no fw_cid (R&D build)'));
+        $chk('device block without fws / bls (removed in FW 1.3.x)', !isset($dev['fws']) && !isset($dev['bls']));
+    }
 
     // 3. key + PoP
     if (!empty($st['kid'])) {
