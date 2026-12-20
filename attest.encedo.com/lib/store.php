@@ -55,6 +55,7 @@ function board_find(string $skid1): ?string {
 // DEV-509: "assurance" with valid - "hard" (PPA, secure element per chip) / "soft" (EPA) from the certificate path or the index, never
 // from the token claim
 // DEV-542: a device.assurance claim must equal the assurance of the certificate path / index; the granted "scope" goes into the answer
+// DEV-544: so does the "host" block (scope "host")
 function attest_status(array $r, ?array $cert = null): array {
     if (!$r['ok']) return ['status' => 'invalid'];
     if ($cert !== null && $cert['state'] !== 'unavailable') {
@@ -69,6 +70,7 @@ function attest_status(array $r, ?array $cert = null): array {
     $claim = $r['body']['device']['assurance'] ?? null;
     if (is_string($claim) && isset($out['assurance']) && $claim !== $out['assurance']) return ['status' => 'invalid'];
     if (isset($r['body']['scope'])) $out['scope'] = $r['body']['scope'];
+    if (isset($r['body']['host'])) $out['host'] = $r['body']['host'];   // DEV-544: granted and checked (scope_check)
     return $out;
 }
 

@@ -83,17 +83,18 @@ function verify_sig(string $type, string $pubRaw, string $msg, string $sig): boo
 
 // ------------------------------------------------------------------ the check
 // Returns: ok (the JWT itself is valid), expired, skid1 / skid256 (hex of 04||x||y of jwk), point (04||x||y), hdr, body, pop [method, result], why (internal only, never sent)
-const SCOPE_ITEMS = ['key', 'assurance', 'device', 'auth', 'metadata'];   // DEV-542 (FW 1.4.0)
+const SCOPE_ITEMS = ['key', 'assurance', 'device', 'auth', 'metadata', 'host'];   // DEV-542 (FW 1.4.0), host: DEV-544
 
 // DEV-542: the blocks of the body against its "scope" claim (the items the HEM granted); '' if they agree, else why not.
 // No scope claim: a full token (FW 1.3, or 1.4 asked without scope) - device block with hwv / fwv, as before.
 // With scope: "device" = the full device block; "assurance" = device {"assurance": "hard"|"soft"} and nothing else (never both);
 // neither = no device block. A block, or key.label / key.descr ("metadata"), present but not granted makes the token invalid.
 // "key" may be granted without a key block (a generic or unknown kid); "auth" is listed only when the block was given.
+// DEV-544: "host" listed = the host block present (see host_check); a host block needs a scope claim.
 function scope_check(array $body): string {
     $dev = $body['device'] ?? null; $key = $body['key'] ?? null;
     $full = is_array($dev) && is_string($dev['hwv'] ?? null) && is_string($dev['fwv'] ?? null);
-    if (!array_key_exists('scope', $body)) return $full ? '' : 'device';
+    if (!array_key_exists('scope', $body)) return !$full ? 'device' : (array_key_exists('host', $body) ? 'host without scope' : '');
     $s = $body['scope'];
     if (!is_array($s) || !array_is_list($s) || count($s) < 1 || count($s) > 8) return 'scope';
     foreach ($s as $i) if (!is_string($i) || !in_array($i, SCOPE_ITEMS, true)) return 'scope: unknown item';
@@ -107,6 +108,30 @@ function scope_check(array $body): string {
     if ($has('auth') && !is_array($body['auth'])) return 'auth';
     if (array_key_exists('key', $body) && !$has('key')) return 'key not in scope';
     if (is_array($key) && (array_key_exists('label', $key) || array_key_exists('descr', $key)) && !$has('metadata')) return 'key metadata not in scope';
+    if ($has('host') !== array_key_exists('host', $body)) return $has('host') ? 'host in scope, no host block' : 'host not in scope';
+    return $has('host') ? host_check($body['host']) : '';
+}
+
+// DEV-544: the host block - the module's hostname, its bridge (only with allow_bridge: true; hostname <label>.ence.do -> bridge
+// <label>.go.ence.do) and, when the attestation was asked over TLS, the certificate served on that connection (SAN DNS names,
+// at most 8; SHA-256 of the SPKI DER)
+function host_check(mixed $h): string {
+    if (!is_array($h) || array_is_list($h)) return 'host';
+    if (!is_string($h['hostname'] ?? null) || $h['hostname'] === '') return 'host.hostname';
+    if (!is_bool($h['allow_bridge'] ?? null)) return 'host.allow_bridge';
+    if ($h['allow_bridge'] !== array_key_exists('bridge', $h)) return $h['allow_bridge'] ? 'host: allow_bridge, no bridge' : 'host: bridge, not allowed';
+    if ($h['allow_bridge']) {   // the firmware allows a bridge only for a hostname <label>.ence.do, and names it <label>.go.ence.do
+        if (!preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.ence\.do$/Di', $h['hostname'], $m)) return 'host: bridge, hostname not <label>.ence.do';
+        if ($h['bridge'] !== $m[1] . '.go.ence.do') return 'host.bridge';
+    }
+    if (!array_key_exists('tls', $h)) return '';
+    $t = $h['tls']; $n = is_array($t) ? ($t['names'] ?? null) : null;
+    if (!is_array($n) || !array_is_list($n) || count($n) > 8) return 'host.tls.names';
+    foreach ($n as $x) if (!is_string($x) || $x === '') return 'host.tls.names';
+    if (array_key_exists('spki_sha256', $t)) {
+        $d = is_string($t['spki_sha256']) ? base64_decode($t['spki_sha256'], true) : false;
+        if ($d === false || strlen($d) !== 32 || base64_encode($d) !== $t['spki_sha256']) return 'host.tls.spki_sha256';
+    }
     return '';
 }
 

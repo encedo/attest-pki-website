@@ -139,6 +139,41 @@ foreach ([['hard', 'hard', 'valid'], ['hard', 'soft', 'invalid'], ['soft', 'hard
     printf("%-52s %-17s %s\n", "claim assurance $claim, certificate path $path", $s['status'], $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
 }
 
+// ---- DEV-544: scope "host", the host block (module hostname, bridge, TLS certificate of the connection)
+$H = ['hostname' => 'krzysztof.ence.do', 'allow_bridge' => true, 'bridge' => 'krzysztof.go.ence.do',
+      'tls' => ['names' => ['krzysztof.ence.do', 'krzysztof.go.ence.do'], 'spki_sha256' => base64_encode(random_bytes(32))]];
+$host = fn(array $h, array $scope = ['assurance', 'host']) => token($known, ['body' => $A + ['scope' => $scope, 'host' => $h]]);
+expect('host: assurance,host, bridge + tls', $host($H), 'valid');
+expect('host: host only, no device block', token($known, ['drop' => ['device'], 'body' => ['scope' => ['host'], 'host' => $H]]), 'valid');
+expect('host: not initialised (http, no bridge, no tls)', $host(['hostname' => 'my.ence.do', 'allow_bridge' => false]), 'valid');
+expect('host: tls names empty, no spki', $host(['tls' => ['names' => []]] + array_diff_key($H, ['tls' => 0])), 'valid');
+expect('host: all six items', token($known, ['body' => ['scope' => ['key', 'device', 'auth', 'metadata', 'host'], 'host' => $H] + $auth]), 'valid');
+expect('host: in scope, no host block', token($known, ['body' => $A + ['scope' => ['assurance', 'host']]]), 'invalid');
+expect('host: block not in scope', $host($H, ['assurance']), 'invalid');
+expect('host: block without a scope claim', token($known, ['body' => ['host' => $H]]), 'invalid');
+expect('host: a list', $host([$H]), 'invalid');
+expect('host: no hostname', $host(array_diff_key($H, ['hostname' => 0])), 'invalid');
+expect('host: allow_bridge "true" (string)', $host(['allow_bridge' => 'true'] + $H), 'invalid');
+expect('host: allow_bridge, no bridge', $host(array_diff_key($H, ['bridge' => 0])), 'invalid');
+expect('host: bridge, allow_bridge false', $host(['allow_bridge' => false] + $H), 'invalid');
+expect('host: bridge not *.go.ence.do', $host(['bridge' => 'krzysztof.evil.example'] + $H), 'invalid');
+expect('host: bridge two labels deep', $host(['bridge' => 'a.b.go.ence.do'] + $H), 'invalid');
+expect('host: bridge of another label', $host(['bridge' => 'other.go.ence.do'] + $H), 'invalid');
+expect('host: bridge, hostname not <label>.ence.do', $host(['hostname' => 'krzysztof.example.com'] + $H), 'invalid');
+expect('host: bridge, hostname two labels deep', $host(['hostname' => 'a.krzysztof.ence.do'] + $H), 'invalid');
+expect('host: no bridge, any hostname', $host(['hostname' => 'hem.example.com', 'allow_bridge' => false]), 'valid');
+expect('host: tls without names', $host(['tls' => ['spki_sha256' => $H['tls']['spki_sha256']]] + $H), 'invalid');
+expect('host: tls 9 names', $host(['tls' => ['names' => array_fill(0, 9, 'a.ence.do')]] + $H), 'invalid');
+expect('host: tls name not a string', $host(['tls' => ['names' => [1]]] + $H), 'invalid');
+expect('host: spki_sha256 20 B', $host(['tls' => ['names' => [], 'spki_sha256' => base64_encode(random_bytes(20))]] + $H), 'invalid');
+expect('host: spki_sha256 base64url', $host(['tls' => ['names' => [], 'spki_sha256' => rtrim(strtr(base64_encode("\xfb\xff" . random_bytes(30)), '+/', '-_'), '=')]] + $H), 'invalid');
+// the real PPA token (FW 1.4.0 DEV-544 build, scope assurance,host over https; device key not in the test index)
+$real = 'eyJhbGciOiJFUzI1NiIsInR5cCI6ImVuY2Vkby1hdHRlc3Qrand0Iiwia2lkIjoiMTYwMTliYTdjNzVkOTIwZTQ5OGYxMmE1Yjc3ZWE5NTBkMWNhMjkwNCIsImp3ayI6eyJrdHkiOiJFQyIsImNydiI6IlAtMjU2IiwieCI6Im5DNW5INWVGYVJfTkxKNVlOdHB5SHl5Ty01VjBMNFI2ZnJkSmx0Mk4xLUkiLCJ5IjoiYXY2WU5qcEtVc1RuZXZTYTZob3ctNVdwNU5qV0xGT180ZWhYR3BBaWY4OCJ9fQ.eyJpc3MiOiJodHRwczovL2F0dGVzdC5lbmNlZG8uY29tIiwiYXVkIjoiYnJpZGdlLXRlc3Q6djEiLCJpYXQiOjE3OTc3ODMyODksImV4cCI6MTc5Nzc4MzU4OSwibm9uY2UiOiJvQXFNV1ZDOHBOU0JWR1ZPbExPb2E2MWl5dFpyc2d5U0xBL1RsblBoTFFRPSIsImp0aSI6ImRhYjI1MjkzLTkyY2EtNDhkZC05ODU4LWNkNzljMzU0ZDNmOCIsInNjb3BlIjpbImFzc3VyYW5jZSIsImhvc3QiXSwiZGV2aWNlIjp7ImFzc3VyYW5jZSI6ImhhcmQifSwiaG9zdCI6eyJob3N0bmFtZSI6ImtyenlzenRvZi5lbmNlLmRvIiwiYWxsb3dfYnJpZGdlIjp0cnVlLCJicmlkZ2UiOiJrcnp5c3p0b2YuZ28uZW5jZS5kbyIsInRscyI6eyJuYW1lcyI6WyJrcnp5c3p0b2YuZW5jZS5kbyIsImtyenlzenRvZi5nby5lbmNlLmRvIl0sInNwa2lfc2hhMjU2IjoidURqWDJsSmNnSTZON2gxbG01OVRRaE1YZS80V3RGcDFpNVpLNFVocEpPMD0ifX19.0GbckO8FaXJB2PRGA2VUwlHoeWs9rkLdqZG1RN3GCxYQF6EN-6nwGiitQl1X8AQ9uPPDnsiz5vwqPadIpDLStw';
+expect('host: real PPA token (DEV-544 build)', $real, 'valid_unverified');
+$s = attest_status(attest_check($real));
+$ok = ($s['scope'] ?? null) === ['assurance', 'host'] && ($s['host']['bridge'] ?? null) === 'krzysztof.go.ence.do' && ($s['host']['tls']['spki_sha256'] ?? null) === 'uDjX2lJcgI6N7h1lm59TQhMXe/4WtFp1i5ZK4UhpJO0=';
+printf("%-52s %-17s %s\n", 'host: real token, scope + host echoed', $s['status'], $ok ? 'OK' : 'FAIL'); if (!$ok) $fail++;
+
 // ---- device certificate against the Encedo PKI (needs tools/sync_pki.php; the real certificate as argument 2)
 if (pki_ready()) {
     self_cert($known, "$tmp/self.pem");

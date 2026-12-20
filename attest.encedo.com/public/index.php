@@ -4,7 +4,7 @@
  *   GET  /                 form: paste a JWT (and optionally the device certificate), Validate
  *   POST /                 form result: status + JWT content table (+ device certificate)
  * Devices (Encedo Attestation CA branch):
- *   POST /v1/device/validate   {"jwt": "...", "crt": "..."?} -> {"status": "valid|valid_unverified|invalid", "expired": bool, "assurance": "hard|soft" (with valid, DEV-509), "scope": [...] (DEV-542)}
+ *   POST /v1/device/validate   {"jwt": "...", "crt": "..."?} -> {"status": "valid|valid_unverified|invalid", "expired": bool, "assurance": "hard|soft" (with valid, DEV-509), "scope": [...] (DEV-542), "host": {...} (DEV-544)}
  *   GET  /v1/device/skid/<hex> {"known": bool}  (SHA-1 or SHA-256 of 04||x||y of the device key)
  *   GET  /v1/device/pki        {"certificates": [...]}  root, Attestation CA, Custody CAs, for offline chain validation
  * Firmware releases (Encedo Signer CA branch):
@@ -161,6 +161,7 @@ if ($res && $res['body'] !== null && $res['hdr'] !== null) {
     if (is_array($bd['scope'] ?? null)) $c['scope'] = '<code>' . h(implode(', ', array_map('val', $bd['scope']))) . '</code> <span class="dim">(the blocks the HEM disclosed, DEV-542)</span>';
     $tables .= table('Claims', $c);
     if (is_array($bd['device'] ?? null)) $tables .= table('Device', flat($bd['device']));
+    if (is_array($bd['host'] ?? null)) $tables .= table('Host', flat($bd['host']));   // DEV-544
     if ($cert && $cert['cert']) {
         $ce = $cert['cert'];
         $chk = match ($cert['state']) {
@@ -347,7 +348,7 @@ header('Cache-Control: no-store');
     <p class="eyebrow">Integration</p>
     <h2>The same checks over HTTP.</h2>
     <dl class="api">
-      <dt>POST /v1/device/validate</dt><dd><code>{"jwt": "...", "crt": "..."}</code> (crt optional) &rarr; <code>{"status": "valid" | "valid_unverified" | "invalid", "expired": bool, "assurance": "hard" | "soft", "scope": [...]}</code> (assurance with valid: hard = HEM PPA, soft = HEM EPA; scope: the blocks a HEM FW 1.4 token disclosed, when it was asked with scope)</dd>
+      <dt>POST /v1/device/validate</dt><dd><code>{"jwt": "...", "crt": "..."}</code> (crt optional) &rarr; <code>{"status": "valid" | "valid_unverified" | "invalid", "expired": bool, "assurance": "hard" | "soft", "scope": [...], "host": {...}}</code> (assurance with valid: hard = HEM PPA, soft = HEM EPA; scope: the blocks a HEM FW 1.4 token disclosed, when it was asked with scope; host: the module's hostname, bridge and TLS certificate, when scope has host)</dd>
       <dt>GET /v1/device/skid/&lt;hex&gt;</dt><dd>Is a device key (SHA-1 or SHA-256 of <code>04&#8214;x&#8214;y</code>) known to Encedo: <code>{"known": bool}</code></dd>
       <dt>GET /v1/device/pki</dt><dd>The Encedo CA certificates of the device branch for offline validation; CRLs and fingerprints at <a href="https://pki.encedo.com/">pki.encedo.com</a></dd>
       <dt>POST /v1/firmware/verify</dt><dd><code>{"cid": "Qm..."}</code> &rarr; <code>{"status": "valid" | "invalid" | "unavailable"}</code>; with valid also the image name, variant, ledger block and who approved and signed it. The image and its ledger block are read from IPFS and their CIDs recomputed; the publisher signature, the publisher and the two approvers must hold certificates of the Encedo Signer CA.</dd>
