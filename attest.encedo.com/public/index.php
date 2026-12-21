@@ -205,7 +205,11 @@ if ($res && $res['body'] !== null && $res['hdr'] !== null) {
     if (is_array($bd['pop'] ?? null)) {
         [$pm, $pr] = $res['pop'];
         $p = flat($bd['pop']);
-        if ($res['ok']) $p['result'] = $pm === 'signature' ? 'signature verified with key.pubkey.primary' : 'MAC proof: checked by the party that sent pop_args (needs its ephemeral secret)';
+        if ($res['ok']) $p['result'] = match ($pm) {
+            'signature' => 'signature verified with key.pubkey.primary',
+            'export' => 'HPKE export: checked by the party that sent pop_args.enc (needs its secret), or by attest with a challenge',
+            default => 'MAC proof: checked by the party that sent pop_args (needs its ephemeral secret), or by attest with a challenge',
+        };
         $tables .= table('Proof of possession', $p);
     }
 }
@@ -356,7 +360,7 @@ header('Cache-Control: no-store');
     <div class="steps">
       <div class="step"><span class="eyebrow">1 &middot; token</span><b>Signed by the device key</b>ES256 with the key in the header (<code>jwk</code>), <code>kid</code> = hash of that key, issuer, audience, nonce, time window.</div>
       <div class="step"><span class="eyebrow">2 &middot; device</span><b>Certified by Encedo</b>The certificate key equals <code>jwk</code>, the chain ends at the Encedo Root CA (SHA-256 <code>b28f4ee4&hellip;6e9c</code>), no CA has revoked it. Its date does not limit validity.</div>
-      <div class="step"><span class="eyebrow">3 &middot; key</span><b>Proof of possession</b>A signature PoP is verified with the attested key. A MAC PoP (ECDH, KEM) needs the verifier's ephemeral secret and is checked by the party that asked.</div>
+      <div class="step"><span class="eyebrow">3 &middot; key</span><b>Proof of possession</b>A signature PoP is verified with the attested key. A MAC PoP (ECDH, KEM) or an HPKE export needs the verifier's secret: it is checked by the party that asked, or by attest in <a href="https://github.com/encedo/attest-pki-website/blob/main/attest.encedo.com/docs/challenge-flow.md">challenge mode</a>.</div>
     </div>
     <?= $pkiNote ?>
   </section>
@@ -366,7 +370,7 @@ header('Cache-Control: no-store');
     <h2>The same checks over HTTP.</h2>
     <dl class="api">
       <dt>POST /v1/device/validate</dt><dd><code>{"jwt": "...", "crt": "...", "challenge": "..."}</code> (crt, challenge optional) &rarr; <code>{"status": "valid" | "valid_unverified" | "invalid", "expired": bool, "assurance": "hard" | "soft", "scope": [...], "host": {...}}</code> (assurance with valid: hard = HEM PPA, soft = HEM EPA; scope: the blocks a HEM FW 1.4 token disclosed, when it was asked with scope; host: the module's hostname, bridge and TLS certificate, when scope has host)</dd>
-      <dt>POST /v1/device/challenge</dt><dd><code>{"aud": "...", "kid": "...", "pop": "sig" | "ecdh" | "kem" | "hpke", "type": "...", "pubkey": "...", "bind": "..."}</code> (all but aud optional; type for ecdh / kem / hpke, pubkey for kem / hpke) &rarr; <code>{"challenge": "...", "expires": unix, "request": {...}}</code>. attest builds the request for the HEM (nonce, aud, kid, pop_args) and keeps the verifier secret, so validate with <code>"challenge"</code> also checks nonce, aud, kid and a PoP the token alone cannot prove: the MAC of an ECDH or ML-KEM key and the export of an HPKE key. A challenge lives 300 s and is used once; a token past its exp (a device clock not set) is still valid, as the nonce is fresh. With a challenge the answer adds <code>pop</code>, <code>skid</code>, <code>key</code> and <code>bind</code>.</dd>
+      <dt>POST /v1/device/challenge</dt><dd><code>{"aud": "...", "kid": "...", "pop": "sig" | "ecdh" | "kem" | "hpke", "type": "...", "pubkey": "...", "bind": "..."}</code> (all but aud optional; type for ecdh / kem / hpke, pubkey for kem / hpke) &rarr; <code>{"challenge": "...", "expires": unix, "request": {...}}</code>. attest builds the request for the HEM (nonce, aud, kid, pop_args) and keeps the verifier secret, so validate with <code>"challenge"</code> also checks nonce, aud, kid and a PoP the token alone cannot prove: the MAC of an ECDH or ML-KEM key and the export of an HPKE key. A challenge lives 300 s and is used once; a token past its exp (a device clock not set) is still valid, as the nonce is fresh. With a challenge the answer adds <code>pop</code>, <code>skid</code>, <code>key</code> and <code>bind</code>. <a href="https://github.com/encedo/attest-pki-website/blob/main/attest.encedo.com/docs/challenge-flow.md">The flow, step by step (sequence diagram)</a>.</dd>
       <dt>GET /v1/device/skid/&lt;hex&gt;</dt><dd>Is a device key (SHA-1 or SHA-256 of <code>04&#8214;x&#8214;y</code>) known to Encedo: <code>{"known": bool}</code></dd>
       <dt>GET /v1/device/pki</dt><dd>The Encedo CA certificates of the device branch for offline validation; CRLs and fingerprints at <a href="https://pki.encedo.com/">pki.encedo.com</a></dd>
       <dt>POST /v1/firmware/verify</dt><dd><code>{"cid": "Qm..."}</code> &rarr; <code>{"status": "valid" | "invalid" | "unavailable"}</code>; with valid also the image name, variant, ledger block and who approved and signed it. The image and its ledger block are read from IPFS and their CIDs recomputed; the publisher signature, the publisher and the two approvers must hold certificates of the Encedo Signer CA.</dd>
