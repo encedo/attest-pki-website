@@ -213,7 +213,7 @@ Answer fields (200):
 | `assurance` | string | `valid` | `hard`: HEM PPA, a secure element in every module. `soft`: HEM EPA, one secure element for the board. |
 | `scope` | list of strings | the token has a `scope` claim | The blocks the HEM disclosed (FW 1.4), of `key`, `assurance`, `device`, `auth`, `metadata`, `host`. |
 | `host` | object | `scope` has `host` | The module's `hostname`, `allow_bridge` (bool), `bridge` (only with `allow_bridge`: `<label>.go.ence.do`) and optional `tls` (`names`: up to 8 names, `spki_sha256`: base64 SHA-256 of the TLS key). |
-| `pop` | string | with a challenge, not `invalid` | The PoP in the token: `signature`, `mac`, `export` or `none`. |
+| `pop` | string | with a challenge, not `invalid` | The PoP in the token: `signature` (challenge `pop: sig`), `mac` (`pop: ecdh` or `kem`), `export` (`pop: hpke`), `none` (no PoP asked and none in the token). |
 | `skid` | string | with a challenge, not `invalid` | SHA-1 of the device key (40 hex), the SKID of its certificate. |
 | `key` | object | with a challenge, the token has a key | The attested key: `kid`, `type`, `pubkey` (`primary`, and `derived` for an Ed25519 key with ECDH). |
 | `bind` | string | with a challenge that had `bind` | `bind` as given in step 1. |
