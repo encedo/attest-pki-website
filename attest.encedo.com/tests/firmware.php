@@ -138,6 +138,8 @@ $ok = release($u1, $u2, $pub);
 $r = fw_verify($ok, $get, $rootSha);
 check('a release approved by User1 + User2, signed by the publisher: valid', $r['status'] === 'valid' && $r['user1'] === 'Alice' && $r['user2'] === 'Bob'
       && $r['publisher'] === 'Publisher' && $r['block'] === 7 && $r['variant'] === 'ppa' && $r['filename'] === 'encedo_bootloader_v.9.9.9_ppa.bin');
+check('valid names the footer signature (fws) and application key', $r['fws'] === base64_encode(substr($store[$ok], -64))
+      && $r['app_pubkey'] === base64_encode(substr($store[$ok], -256 + 20, 32)) && strlen(base64_decode($r['fws'])) === 64);
 check('the same with the real root pinned (test PKI): unavailable', fw_verify($ok, $get)['status'] === 'unavailable');
 check('not a CIDv0: invalid', fw_verify('bafyNOT', $get, $rootSha)['status'] === 'invalid');
 check('not on the gateway: unavailable', fw_verify('Qm' . str_repeat('1', 44), $get, $rootSha)['status'] === 'unavailable');

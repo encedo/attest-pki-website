@@ -191,5 +191,8 @@ function fw_verify(string $cid, ?callable $get = null, string $rootSha256 = ROOT
             'name' => rtrim($f['MyName'], "\0 "), 'variant' => FW_VARIANT[$f['Version']],
             'filename' => (string)($p['metadata']['filename'] ?? ''), 'signed' => $f['TimeStamp'],
             'block' => $b['blockSequence'], 'block_cid' => $blockCid,
-            'user1' => $u1['cn'], 'user2' => $u2['cn'], 'publisher' => $publisher['cn']];
+            'user1' => $u1['cn'], 'user2' => $u2['cn'], 'publisher' => $publisher['cn'],
+            // from the signed footer: the image signature (what a device reports as fws) and its application key, so a
+            // caller (the broker) can bind a key it was sent to exactly this release
+            'fws' => base64_encode($f['Signature']), 'app_pubkey' => base64_encode($f['ApplicationPublicKey'])];
 }

@@ -11,7 +11,7 @@ Two branches of the Encedo Root CA, two path prefixes: `/v1/device/*` (Attestati
 | `POST /v1/device/challenge` | `{"aud", "kid"?, "pop"?: "sig" \| "ecdh" \| "kem" \| "hpke", "type"?, "pubkey"?, "bind"?}` → `{"challenge", "expires", "request": {...}}` - see Challenge mode |
 | `GET /v1/device/skid/<hex>` | `{"known": bool}` - SHA-1 (40 hex) or SHA-256 (64 hex) of `04‖x‖y` of the device key |
 | `GET /v1/device/pki` | `{"certificates": [{subject, issuer, not_after, sha256, pem}]}` - root, Attestation CA, Custody CA, EPA Custody CA |
-| `POST /v1/firmware/verify` | `{"cid": "Qm..."}` → `{"status": "valid" \| "invalid" \| "unavailable"}`; with `valid` also `name`, `variant`, `filename`, `signed`, `block`, `block_cid`, `user1`, `user2`, `publisher` (common names) |
+| `POST /v1/firmware/verify` | `{"cid": "Qm..."}` → `{"status": "valid" \| "invalid" \| "unavailable"}`; with `valid` also `name`, `variant`, `filename`, `signed`, `block`, `block_cid`, `user1`, `user2`, `publisher` (common names), `fws` and `app_pubkey` (base64 of the footer signature and application key) |
 | `GET /v1/firmware/skid/<hex>` | `{"known": bool, "role": "User1" \| "User2" \| "Publisher"}` - keyid (SHA-256 of the DER public key, 64 hex, as in the ledger) or SKID (SHA-1 of the key, 40 hex) |
 | `GET /v1/firmware/pki` | root and Signer CA (the release key certificates are not served) |
 
